@@ -5,6 +5,9 @@ const { sendError, normalizeIndianMobile, maskMobileNumber } = require('../utils
 const MAX_MESSAGE_LENGTH = 480;
 const MAX_CLIENT_REF_LENGTH = 128;
 
+const isDuplicateKeyError = (err) =>
+  Boolean(err && (err.code === 11000 || (err.cause && err.cause.code === 11000)));
+
 /**
  * Enqueue an SMS dispatch job for the In-House Android Gateway.
  * POST /api/dispatch/sms
@@ -77,7 +80,7 @@ const enqueueSms = async (req, res) => {
       await SMSLog.create(logPayload);
     } catch (createError) {
       // Handle concurrent duplicate clientReferenceId race condition
-      if (createError && createError.code === 11000 && cleanClientRefId) {
+      if (isDuplicateKeyError(createError) && cleanClientRefId) {
         const existing = await SMSLog.findOne({ clientReferenceId: cleanClientRefId });
         if (existing) {
           return res.status(202).json({

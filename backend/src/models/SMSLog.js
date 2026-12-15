@@ -50,6 +50,10 @@ const smsLogSchema = new mongoose.Schema(
       type: String,
       default: null
     },
+    claimAttempts: {
+      type: Number,
+      default: 0
+    },
     createdAt: {
       type: Date,
       default: Date.now,

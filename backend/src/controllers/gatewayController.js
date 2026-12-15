@@ -3,6 +3,7 @@ const { sendSuccess, sendError, maskMobileNumber } = require('../utils/responseH
 
 const CLAIM_TIMEOUT_MS = 90 * 1000; // 90 seconds claim lease
 const MAX_BATCH_TASKS = 10;
+const MAX_CLAIM_ATTEMPTS = 3;
 
 /**
  * Retrieve pending SMS tasks awaiting dispatch
@@ -12,25 +13,51 @@ const MAX_BATCH_TASKS = 10;
 const getPendingTasks = async (req, res) => {
   try {
     const claimedTasks = [];
-    const claimExpiry = new Date(Date.now() - CLAIM_TIMEOUT_MS);
+    const now = new Date();
+    const claimExpiry = new Date(now.getTime() - CLAIM_TIMEOUT_MS);
 
-    // Atomically claim pending queued tasks one-by-one to avoid race conditions
+    // Fail expired Claimed tasks that have exhausted retry/claim limits
+    await SMSLog.updateMany(
+      {
+        provider: 'AndroidGateway',
+        messageStatus: 'Claimed',
+        dispatchClaimedAt: { $lt: claimExpiry },
+        claimAttempts: { $gte: MAX_CLAIM_ATTEMPTS }
+      },
+      {
+        $set: {
+          messageStatus: 'Failed',
+          errorMessage: 'Exceeded maximum dispatch claim attempts after lease expiry.',
+          updatedAt: now
+        }
+      }
+    );
+
+    // Atomically claim queued tasks or expired Claimed tasks within retry limit
     for (let i = 0; i < MAX_BATCH_TASKS; i++) {
       const task = await SMSLog.findOneAndUpdate(
         {
           provider: 'AndroidGateway',
-          messageStatus: 'Queued',
           $or: [
-            { dispatchClaimedAt: null },
-            { dispatchClaimedAt: { $lt: claimExpiry } }
+            { messageStatus: 'Queued' },
+            {
+              messageStatus: 'Claimed',
+              dispatchClaimedAt: { $lt: claimExpiry },
+              $or: [
+                { claimAttempts: { $lt: MAX_CLAIM_ATTEMPTS } },
+                { claimAttempts: { $exists: false } }
+              ]
+            }
           ]
         },
         {
           $set: {
             messageStatus: 'Claimed',
             dispatchClaimedAt: new Date(),
-            claimedBy: req.gatewayId || 'android-gateway'
-          }
+            claimedBy: req.gatewayId || 'android-gateway',
+            updatedAt: new Date()
+          },
+          $inc: { claimAttempts: 1 }
         },
         {
           sort: { createdAt: 1 },
