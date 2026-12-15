@@ -31,11 +31,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     super.initState();
     _urlController = TextEditingController(text: widget.syncService.backendUrl);
 
-    // Initial value from in-memory service
-    final initialToken = widget.syncService.deviceToken.isNotEmpty
-        ? widget.syncService.deviceToken
-        : AppConstants.defaultDeviceToken;
-    _tokenController = TextEditingController(text: initialToken);
+    // Initial value from in-memory service (empty if not yet configured)
+    _tokenController = TextEditingController(text: widget.syncService.deviceToken);
 
     _selectedSimSlot = widget.syncService.simSlot;
     _pollingInterval = widget.syncService.pollingIntervalSeconds.toDouble();
@@ -48,7 +45,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     try {
       final prefs = await SharedPreferences.getInstance();
       final diskUrl = prefs.getString(AppConstants.keyBackendUrl);
-      final diskToken = prefs.getString(AppConstants.keyDeviceToken);
       final diskSlot = prefs.getInt(AppConstants.keyDefaultSimSlot);
       final diskInterval = prefs.getInt(AppConstants.keyPollingInterval);
 
@@ -57,8 +53,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
           if (diskUrl != null && diskUrl.isNotEmpty) {
             _urlController.text = BackendSyncService.normalizeBackendUrl(diskUrl);
           }
-          if (diskToken != null && diskToken.isNotEmpty) {
-            _tokenController.text = diskToken;
+          if (widget.syncService.deviceToken.isNotEmpty) {
+            _tokenController.text = widget.syncService.deviceToken;
           }
           if (diskSlot != null) {
             _selectedSimSlot = diskSlot;
@@ -84,25 +80,41 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final inputUrl = _urlController.text.trim();
     final inputToken = _tokenController.text.trim();
 
-    // Guard: Never overwrite a valid saved token with an empty value
-    String tokenToSave = inputToken;
-    if (tokenToSave.isEmpty) {
-      if (widget.syncService.deviceToken.isNotEmpty) {
-        tokenToSave = widget.syncService.deviceToken;
-      } else {
-        tokenToSave = AppConstants.defaultDeviceToken;
+    if (inputToken.isEmpty) {
+      setState(() => _isSaving = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Gateway Secret Token is required and cannot be empty.'),
+            backgroundColor: AppTheme.errorColor,
+            duration: Duration(seconds: 3),
+          ),
+        );
       }
-      _tokenController.text = tokenToSave;
+      return;
     }
 
     final normalizedUrl = BackendSyncService.normalizeBackendUrl(
       inputUrl.isNotEmpty ? inputUrl : AppConstants.defaultBackendUrl,
     );
+    if (!BackendSyncService.isAllowedBackendUrl(normalizedUrl)) {
+      setState(() => _isSaving = false);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('HTTPS is required for production backend URLs. HTTP is only allowed for localhost/emulator.'),
+            backgroundColor: AppTheme.errorColor,
+            duration: Duration(seconds: 4),
+          ),
+        );
+      }
+      return;
+    }
     _urlController.text = normalizedUrl;
 
     await widget.syncService.updateConfig(
       backendUrl: normalizedUrl,
-      deviceToken: tokenToSave,
+      deviceToken: inputToken,
       simSlot: _selectedSimSlot,
       pollingIntervalSeconds: _pollingInterval.toInt(),
     );
@@ -173,7 +185,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     obscureText: _obscureToken,
                     decoration: InputDecoration(
                       labelText: 'Secret Token (x-gateway-token)',
-                      hintText: 'smsgate_gateway_secret_2026',
+                      hintText: 'Enter GATEWAY_SECRET_TOKEN from backend',
                       border: const OutlineInputBorder(),
                       prefixIcon: const Icon(Icons.key_rounded),
                       suffixIcon: IconButton(

@@ -33,6 +33,14 @@ const startServer = async () => {
     );
   }
 
+  // Validate Gateway Secret Token (fail-closed)
+  if (!process.env.GATEWAY_SECRET_TOKEN || !process.env.GATEWAY_SECRET_TOKEN.trim()) {
+    console.warn(
+      '\x1b[33m%s\x1b[0m',
+      '[Gateway Auth WARNING] GATEWAY_SECRET_TOKEN is not set. /api/gateway endpoints will reject requests (HTTP 503) until configured.'
+    );
+  }
+
   // Start Express HTTP Server
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[HTTP Server] Listening on http://localhost:${PORT}`);

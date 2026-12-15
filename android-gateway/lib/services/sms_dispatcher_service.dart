@@ -129,6 +129,35 @@ class SmsDispatcherService {
     return {'isConnected': false, 'message': 'Unknown'};
   }
 
+  /// Retrieve gateway secret token from Android Keystore-backed storage
+  Future<String> getGatewayToken() async {
+    try {
+      final String? token = await _channel.invokeMethod<String>('getGatewayToken');
+      return token?.trim() ?? '';
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// Persist gateway secret token in Android Keystore-backed storage
+  Future<bool> setGatewayToken(String token) async {
+    try {
+      final bool? saved = await _channel.invokeMethod<bool>('setGatewayToken', {
+        'token': token.trim(),
+      });
+      return saved ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Clear gateway secret token from Android Keystore-backed storage
+  Future<void> clearGatewayToken() async {
+    try {
+      await _channel.invokeMethod('clearGatewayToken');
+    } catch (_) {}
+  }
+
   /// Sync configuration to native Android SharedPreferences
   Future<void> syncNativeConfig({
     required String backendUrl,

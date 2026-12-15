@@ -146,6 +146,22 @@ class MainActivity : FlutterActivity() {
                         result.error("SERVICE_STOP_FAILED", e.localizedMessage, null)
                     }
                 }
+                "getGatewayToken" -> {
+                    result.success(SecureTokenStore.getToken(this) ?: "")
+                }
+                "setGatewayToken" -> {
+                    val token = call.argument<String>("token")?.trim() ?: ""
+                    if (token.isNotEmpty()) {
+                        result.success(SecureTokenStore.saveToken(this, token))
+                    } else {
+                        SecureTokenStore.clearToken(this)
+                        result.success(true)
+                    }
+                }
+                "clearGatewayToken" -> {
+                    SecureTokenStore.clearToken(this)
+                    result.success(true)
+                }
                 "syncNativeConfig" -> {
                     val backendUrl = call.argument<String>("backendUrl")
                     val deviceToken = call.argument<String>("deviceToken")
@@ -155,10 +171,18 @@ class MainActivity : FlutterActivity() {
                     val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
                     val editor = prefs.edit()
                     if (backendUrl != null) editor.putString("flutter.backend_server_url", backendUrl)
-                    if (deviceToken != null && deviceToken.isNotEmpty()) editor.putString("flutter.gateway_device_token", deviceToken)
                     if (pollingInterval != null) editor.putInt("flutter.polling_interval_seconds", pollingInterval)
                     if (simSlot != null) editor.putInt("flutter.default_sim_slot", simSlot)
                     editor.apply()
+
+                    if (deviceToken != null) {
+                        val trimmedToken = deviceToken.trim()
+                        if (trimmedToken.isNotEmpty()) {
+                            SecureTokenStore.saveToken(this, trimmedToken)
+                        } else {
+                            SecureTokenStore.clearToken(this)
+                        }
+                    }
 
                     result.success(true)
                 }

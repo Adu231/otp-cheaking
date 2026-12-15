@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude Keystore-encrypted gateway token prefs from backups.
+         Temporary security trade-off: FlutterSharedPreferences.xml is also excluded to protect
+         pre-Phase 1.1 installs with un-migrated legacy tokens, which also excludes unrelated
+         Flutter preferences from backup until legacy migration is retired. -->
+    <exclude domain="sharedpref" path="smsgate_secure_prefs.xml" />
+    <exclude domain="sharedpref" path="FlutterSharedPreferences.xml" />
+</full-backup-content>

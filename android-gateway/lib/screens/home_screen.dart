@@ -139,6 +139,18 @@ class _HomeScreenState extends State<HomeScreen> {
 
   Future<void> _toggleService(bool enable) async {
     if (enable) {
+      if (!widget.syncService.hasTokenConfigured) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Configure Gateway Secret Token in Settings before starting.'),
+              backgroundColor: AppTheme.errorColor,
+            ),
+          );
+        }
+        _openSettings();
+        return;
+      }
       if (!_hasPermissions) {
         await _requestPermissions();
         if (!_hasPermissions) return;
@@ -452,10 +464,10 @@ class _HomeScreenState extends State<HomeScreen> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          'Token: ${widget.syncService.deviceToken.isNotEmpty ? "•••••••• (${widget.syncService.deviceToken.length} chars)" : "Not Configured"}',
+                          'Token: ${widget.syncService.hasTokenConfigured ? "Configured" : "Not Configured"}',
                           style: TextStyle(
                             fontSize: 11,
-                            color: widget.syncService.deviceToken.isNotEmpty ? AppTheme.successColor : AppTheme.warningColor,
+                            color: widget.syncService.hasTokenConfigured ? AppTheme.successColor : AppTheme.warningColor,
                             fontWeight: FontWeight.w500,
                           ),
                         ),

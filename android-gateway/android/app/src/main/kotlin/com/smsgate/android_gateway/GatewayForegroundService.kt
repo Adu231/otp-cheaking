@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
@@ -18,9 +20,11 @@ import java.io.BufferedReader
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
+import java.net.URI
 import java.net.URL
 import java.util.Collections
 import java.util.LinkedHashSet
+import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
@@ -43,13 +47,12 @@ class GatewayForegroundService : Service() {
 
         const val PREFS_NAME = "FlutterSharedPreferences"
         const val KEY_BACKEND_URL = "flutter.backend_server_url"
-        const val KEY_DEVICE_TOKEN = "flutter.gateway_device_token"
+        const val KEY_DEVICE_ID = "flutter.gateway_device_id"
         const val KEY_POLLING_INTERVAL = "flutter.polling_interval_seconds"
         const val KEY_DEFAULT_SIM_SLOT = "flutter.default_sim_slot"
         const val KEY_SERVICE_ENABLED = "flutter.gateway_service_enabled"
 
         const val DEFAULT_BACKEND_URL = "https://otp-cheaking-1.onrender.com"
-        const val DEFAULT_DEVICE_TOKEN = "smsgate_gateway_secret_2026"
         const val DEFAULT_POLLING_INTERVAL = 5
         const val DEFAULT_SIM_SLOT = 0
 
@@ -112,6 +115,35 @@ class GatewayForegroundService : Service() {
     }
 
     private fun startServiceInternal() {
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val rawBackendUrl = prefs.getString(KEY_BACKEND_URL, DEFAULT_BACKEND_URL) ?: DEFAULT_BACKEND_URL
+        val backendUrl = normalizeBackendUrl(rawBackendUrl)
+        val configuredToken = SecureTokenStore.getToken(this)?.trim() ?: ""
+
+        if (configuredToken.isEmpty() || !isAllowedBackendUrl(backendUrl)) {
+            val reason = if (configuredToken.isEmpty()) {
+                "Gateway Secret Token not configured. Open Settings to configure."
+            } else {
+                "Insecure HTTP backend URL rejected. Configure HTTPS in Settings."
+            }
+            Log.w(TAG, "Refusing to start GatewayForegroundService: $reason")
+            // Satisfy Android foreground service contract before stopping immediately
+            startInForeground("SMS Gateway • Configuration required")
+            isRunning = false
+            isConnected = false
+            lastConnectionStatus = reason
+            saveServiceState(false)
+            serviceListener?.onConnectionChanged(false, lastConnectionStatus)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
+            stopSelf()
+            return
+        }
+
         if (isRunning) {
             Log.d(TAG, "Service is already running")
             updateNotification("SMS Gateway Active • Polling for OTP requests...")
@@ -185,7 +217,26 @@ class GatewayForegroundService : Service() {
             val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             val rawBackendUrl = prefs.getString(KEY_BACKEND_URL, DEFAULT_BACKEND_URL) ?: DEFAULT_BACKEND_URL
             val backendUrl = normalizeBackendUrl(rawBackendUrl)
-            val deviceToken = prefs.getString(KEY_DEVICE_TOKEN, DEFAULT_DEVICE_TOKEN) ?: DEFAULT_DEVICE_TOKEN
+            if (!isAllowedBackendUrl(backendUrl)) {
+                Log.w(TAG, "Polling aborted: insecure HTTP backend URL rejected")
+                isConnected = false
+                lastConnectionStatus = "Insecure HTTP backend URL rejected. Configure HTTPS in Settings."
+                serviceListener?.onConnectionChanged(false, lastConnectionStatus)
+                stopServiceInternal()
+                return
+            }
+
+            val deviceToken = SecureTokenStore.getToken(this)?.trim() ?: ""
+            if (deviceToken.isEmpty()) {
+                Log.w(TAG, "Polling aborted: gateway token is missing")
+                isConnected = false
+                lastConnectionStatus = "Gateway Secret Token not configured. Open Settings to configure."
+                serviceListener?.onConnectionChanged(false, lastConnectionStatus)
+                stopServiceInternal()
+                return
+            }
+
+            val gatewayDeviceId = getOrCreateDeviceId(prefs)
             val pollingInterval = prefs.getInt(KEY_POLLING_INTERVAL, DEFAULT_POLLING_INTERVAL)
             val simSlot = prefs.getInt(KEY_DEFAULT_SIM_SLOT, DEFAULT_SIM_SLOT)
 
@@ -199,10 +250,8 @@ class GatewayForegroundService : Service() {
                 readTimeout = 25000
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Accept", "application/json")
-                if (deviceToken.isNotEmpty()) {
-                    setRequestProperty("x-gateway-token", deviceToken)
-                }
-                setRequestProperty("x-gateway-id", "android-gateway")
+                setRequestProperty("x-gateway-token", deviceToken)
+                setRequestProperty("x-gateway-id", gatewayDeviceId)
             }
 
             val responseCode = conn.responseCode
@@ -248,6 +297,13 @@ class GatewayForegroundService : Service() {
                 serviceListener?.onConnectionChanged(false, lastConnectionStatus)
                 updateNotification("SMS Gateway Error • HTTP 401 Unauthorized")
                 nextDelaySeconds = 15 // Check again after 15s
+            } else if (responseCode == 503) {
+                conn.disconnect()
+                isConnected = false
+                lastConnectionStatus = "Backend Gateway Auth Not Configured (HTTP 503)."
+                serviceListener?.onConnectionChanged(false, lastConnectionStatus)
+                updateNotification("SMS Gateway Error • Backend Auth Unconfigured")
+                nextDelaySeconds = 15
             } else if (responseCode == 404) {
                 conn.disconnect()
                 isConnected = false
@@ -391,6 +447,34 @@ class GatewayForegroundService : Service() {
         }
     }
 
+    private fun isDebugBuild(): Boolean {
+        return (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+    }
+
+    private fun isAllowedBackendUrl(url: String): Boolean {
+        return try {
+            val uri = URI(url.trim())
+            val scheme = uri.scheme?.lowercase() ?: return false
+            val host = uri.host?.lowercase() ?: return false
+            if (scheme == "https") return true
+            isDebugBuild() &&
+                scheme == "http" &&
+                (host == "localhost" || host == "127.0.0.1" || host == "10.0.2.2")
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun getOrCreateDeviceId(prefs: SharedPreferences): String {
+        val existing = prefs.getString(KEY_DEVICE_ID, null)?.trim()
+        if (!existing.isNullOrEmpty()) {
+            return existing
+        }
+        val generated = "gw-${UUID.randomUUID()}"
+        prefs.edit().putString(KEY_DEVICE_ID, generated).apply()
+        return generated
+    }
+
     private fun reportStatus(
         taskId: String,
         status: String,
@@ -398,9 +482,19 @@ class GatewayForegroundService : Service() {
         backendUrl: String,
         deviceToken: String
     ) {
+        if (deviceToken.trim().isEmpty()) {
+            Log.w(TAG, "Skipping status report for $taskId: gateway token is missing")
+            return
+        }
+        val cleanUrl = normalizeBackendUrl(backendUrl)
+        if (!isAllowedBackendUrl(cleanUrl)) {
+            Log.w(TAG, "Skipping status report for $taskId: insecure HTTP backend URL rejected")
+            return
+        }
         executor?.execute {
             try {
-                val cleanUrl = normalizeBackendUrl(backendUrl)
+                val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val gatewayDeviceId = getOrCreateDeviceId(prefs)
                 val url = URL("$cleanUrl/api/gateway/status")
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
@@ -408,10 +502,8 @@ class GatewayForegroundService : Service() {
                     readTimeout = 15000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json")
-                    if (deviceToken.isNotEmpty()) {
-                        setRequestProperty("x-gateway-token", deviceToken)
-                    }
-                    setRequestProperty("x-gateway-id", "android-gateway")
+                    setRequestProperty("x-gateway-token", deviceToken)
+                    setRequestProperty("x-gateway-id", gatewayDeviceId)
                 }
 
                 val payload = JSONObject().apply {

@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../core/constants/app_constants.dart';
 import '../models/sms_message.dart';
@@ -12,7 +13,7 @@ class BackendSyncService {
 
   bool _isRunning = false;
   String _backendUrl = AppConstants.defaultBackendUrl;
-  String _deviceToken = AppConstants.defaultDeviceToken;
+  String _deviceToken = '';
   int _simSlot = 0;
   int _pollingIntervalSeconds = AppConstants.defaultPollingIntervalSeconds;
 
@@ -29,8 +30,24 @@ class BackendSyncService {
   bool get isRunning => _isRunning;
   String get backendUrl => _backendUrl;
   String get deviceToken => _deviceToken;
+  bool get hasTokenConfigured => _deviceToken.trim().isNotEmpty;
+  bool get hasAllowedBackendUrl => isAllowedBackendUrl(_backendUrl);
   int get simSlot => _simSlot;
   int get pollingIntervalSeconds => _pollingIntervalSeconds;
+
+  /// Enforce HTTPS for all hosts in release builds; allow HTTP only for localhost/emulator in debug builds.
+  static bool isAllowedBackendUrl(String rawUrl) {
+    final clean = normalizeBackendUrl(rawUrl);
+    final uri = Uri.tryParse(clean);
+    if (uri == null || uri.host.isEmpty) return false;
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme == 'https') return true;
+    if (kDebugMode && scheme == 'http') {
+      const devHosts = {'localhost', '127.0.0.1', '10.0.2.2'};
+      return devHosts.contains(uri.host.toLowerCase());
+    }
+    return false;
+  }
 
   /// Clean and normalize the backend URL to ensure no duplicate /api segments or trailing slashes
   static String normalizeBackendUrl(String rawUrl) {
@@ -56,19 +73,14 @@ class BackendSyncService {
       _backendUrl = normalizeBackendUrl(savedUrl);
     }
 
-    final savedToken = prefs.getString(AppConstants.keyDeviceToken);
-    if (savedToken == null || savedToken.isEmpty) {
-      _deviceToken = AppConstants.defaultDeviceToken;
-      await prefs.setString(AppConstants.keyDeviceToken, _deviceToken);
-    } else {
-      _deviceToken = savedToken.trim();
-    }
+    // Retrieve token from Android Keystore-backed storage (migrates legacy pref if present)
+    _deviceToken = await _smsDispatcher.getGatewayToken();
 
     _simSlot = prefs.getInt(AppConstants.keyDefaultSimSlot) ?? AppConstants.defaultSimSlot;
     _pollingIntervalSeconds = prefs.getInt(AppConstants.keyPollingInterval) ??
         AppConstants.defaultPollingIntervalSeconds;
 
-    // Sync configuration to native Android SharedPreferences
+    // Sync non-secret configuration to native Android SharedPreferences
     await _smsDispatcher.syncNativeConfig(
       backendUrl: _backendUrl,
       deviceToken: _deviceToken,
@@ -87,15 +99,14 @@ class BackendSyncService {
     required int simSlot,
     required int pollingIntervalSeconds,
   }) async {
-    _backendUrl = normalizeBackendUrl(backendUrl);
-
-    // Guard: Never overwrite a valid saved token with an empty string
-    final cleanToken = deviceToken.trim();
-    if (cleanToken.isNotEmpty) {
-      _deviceToken = cleanToken;
-    } else if (_deviceToken.isEmpty) {
-      _deviceToken = AppConstants.defaultDeviceToken;
+    final normalized = normalizeBackendUrl(backendUrl);
+    if (!isAllowedBackendUrl(normalized)) {
+      throw ArgumentError('HTTPS is required for production backend URLs.');
     }
+    _backendUrl = normalized;
+
+    final cleanToken = deviceToken.trim();
+    _deviceToken = cleanToken;
 
     _simSlot = simSlot;
     _pollingIntervalSeconds = pollingIntervalSeconds > 0
@@ -104,11 +115,17 @@ class BackendSyncService {
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(AppConstants.keyBackendUrl, _backendUrl);
-    await prefs.setString(AppConstants.keyDeviceToken, _deviceToken);
     await prefs.setInt(AppConstants.keyDefaultSimSlot, _simSlot);
     await prefs.setInt(AppConstants.keyPollingInterval, _pollingIntervalSeconds);
 
-    // Sync directly to Android Native SharedPreferences
+    // Store or clear token exclusively via Android Keystore-backed native storage
+    if (_deviceToken.isNotEmpty) {
+      await _smsDispatcher.setGatewayToken(_deviceToken);
+    } else {
+      await _smsDispatcher.clearGatewayToken();
+    }
+
+    // Sync non-secret settings to Android Native SharedPreferences
     await _smsDispatcher.syncNativeConfig(
       backendUrl: _backendUrl,
       deviceToken: _deviceToken,
@@ -136,8 +153,26 @@ class BackendSyncService {
     }
   }
 
-  /// Start persistent native Android Foreground Service
+  /// Start persistent native Android Foreground Service (fail-closed if token or HTTPS is invalid)
   Future<bool> startSync() async {
+    if (!hasTokenConfigured) {
+      _isRunning = false;
+      onConnectionStatusChanged?.call(
+        false,
+        'Gateway Secret Token is not configured. Open Settings to configure.',
+      );
+      return false;
+    }
+
+    if (!isAllowedBackendUrl(_backendUrl)) {
+      _isRunning = false;
+      onConnectionStatusChanged?.call(
+        false,
+        'Insecure HTTP backend URL rejected. Configure HTTPS in Settings.',
+      );
+      return false;
+    }
+
     final success = await _smsDispatcher.startForegroundService();
     if (success) {
       _isRunning = true;

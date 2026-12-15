@@ -62,7 +62,10 @@ This replaces reliance on third-party SMS applications, giving full control over
 4. **Configurable Backend Synchronization**:
    - Pre-configured to target our live Render backend (`https://otp-cheaking-1.onrender.com`), or customizable to a local PC server.
    - Configurable dispatch polling interval (2s - 30s).
-   - Optional gateway device secret authentication token.
+   - Required gateway secret authentication token (`x-gateway-token`), configured at runtime in **Gateway Settings** to match `GATEWAY_SECRET_TOKEN` on the backend (fail-closed when missing). Stored encrypted via Android Keystore (`AndroidKeyStore` AES-GCM, API 23+; resolved `minSdk` is `24`).
+   - HTTPS is enforced for all hosts in release builds; cleartext `http://` for `localhost`/`127.0.0.1`/`10.0.2.2` is permitted in debug builds only.
+   - Android backups exclude `smsgate_secure_prefs.xml` and temporarily exclude `FlutterSharedPreferences.xml` (trade-off: unrelated Flutter preferences are also excluded until legacy token migration is retired).
+   - Per-installation `x-gateway-id` operational identifier (for task claim attribution only, not authentication).
 
 5. **Clean & Scalable Structure**:
    - **`core/`**: Central constants and theme definitions.
@@ -159,6 +162,7 @@ When ready, add these two simple endpoints to your Node.js backend:
    ```
 4. On the app home screen:
    - Tap **Grant** on the permission banner.
+   - Tap the **Settings** (gear) icon and configure the **Gateway Secret Token** matching `GATEWAY_SECRET_TOKEN` in your backend environment.
    - The app defaults to our live backend: `https://otp-cheaking-1.onrender.com`.
-   - Toggle the **Gateway Dispatcher** switch to ON.
+   - Toggle the **Gateway Service** switch to ON.
 
