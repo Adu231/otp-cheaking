@@ -1,14 +1,5 @@
-const crypto = require('crypto');
 const { sendError } = require('../utils/responseHandler');
-
-/**
- * Constant-time token comparison using SHA-256 digests so lengths are not leaked.
- */
-const safeTokenEquals = (provided, expected) => {
-  const providedHash = crypto.createHash('sha256').update(provided, 'utf8').digest();
-  const expectedHash = crypto.createHash('sha256').update(expected, 'utf8').digest();
-  return crypto.timingSafeEqual(providedHash, expectedHash);
-};
+const { safeTokenEquals } = require('../utils/tokenUtils');
 
 /**
  * Sanitize optional client-supplied gateway identifier for operational logging only.

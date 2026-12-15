@@ -20,6 +20,13 @@ const smsLogSchema = new mongoose.Schema(
       trim: true,
       index: true
     },
+    clientReferenceId: {
+      type: String,
+      default: undefined,
+      trim: true,
+      unique: true,
+      sparse: true
+    },
     message: {
       type: String,
       default: null

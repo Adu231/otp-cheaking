@@ -41,6 +41,14 @@ const startServer = async () => {
     );
   }
 
+  // Validate Dispatch API Secret (fail-closed)
+  if (!process.env.DISPATCH_API_SECRET || !process.env.DISPATCH_API_SECRET.trim()) {
+    console.warn(
+      '\x1b[33m%s\x1b[0m',
+      '[Dispatch Auth WARNING] DISPATCH_API_SECRET is not set. /api/dispatch endpoints will reject requests (HTTP 503) until configured.'
+    );
+  }
+
   // Start Express HTTP Server
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`[HTTP Server] Listening on http://localhost:${PORT}`);

@@ -3,6 +3,7 @@ const cors = require('cors');
 const authRoutes = require('./routes/authRoutes');
 const otpRoutes = require('./routes/otpRoutes');
 const gatewayRoutes = require('./routes/gatewayRoutes');
+const dispatchRoutes = require('./routes/dispatchRoutes');
 const { apiLimiter } = require('./middleware/rateLimiter');
 const { sendError } = require('./utils/responseHandler');
 const smsgateConfig = require('./config/smsgate');
@@ -49,6 +50,7 @@ app.get('/api/health', (req, res) => {
 app.use('/api/auth', authRoutes);
 app.use('/api/otp', otpRoutes);
 app.use('/api/gateway', gatewayRoutes);
+app.use('/api/dispatch', dispatchRoutes);
 
 // 6. 404 Not Found Handler
 app.use((req, res) => {
