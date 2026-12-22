@@ -1,5 +1,6 @@
 const express = require('express');
 const cors = require('cors');
+const mongoose = require('mongoose');
 const authRoutes = require('./routes/authRoutes');
 const otpRoutes = require('./routes/otpRoutes');
 const gatewayRoutes = require('./routes/gatewayRoutes');
@@ -44,6 +45,29 @@ app.get('/api/health', (req, res) => {
     smsgateConfigured: smsgateConfig.isConfigured(),
     timestamp: new Date().toISOString()
   });
+});
+
+// 4b. Readiness Check (verifies live MongoDB connectivity via ping)
+app.get('/api/ready', async (req, res) => {
+  try {
+    if (mongoose.connection.readyState !== 1 || !mongoose.connection.db) {
+      return res.status(503).json({
+        status: 'not_ready',
+        database: 'disconnected'
+      });
+    }
+
+    await mongoose.connection.db.admin().ping();
+    return res.status(200).json({
+      status: 'ready',
+      database: 'connected'
+    });
+  } catch (error) {
+    return res.status(503).json({
+      status: 'not_ready',
+      database: 'disconnected'
+    });
+  }
 });
 
 // 5. Mount API Routes
