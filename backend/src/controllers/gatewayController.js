@@ -6,6 +6,37 @@ const MAX_BATCH_TASKS = 10;
 const MAX_CLAIM_ATTEMPTS = 3;
 
 /**
+ * Shared MongoDB filter for expired Claimed tasks eligible for reclaim.
+ */
+const buildReclaimableClaimedFilter = (claimExpiry) => ({
+  provider: 'AndroidGateway',
+  messageStatus: 'Claimed',
+  dispatchClaimedAt: { $lt: claimExpiry },
+  $or: [
+    { claimAttempts: { $lt: MAX_CLAIM_ATTEMPTS } },
+    { claimAttempts: { $exists: false } }
+  ]
+});
+
+/**
+ * Shared MongoDB filter matching all tasks currently claimable by getPendingTasks.
+ */
+const buildClaimableFilter = (claimExpiry) => ({
+  provider: 'AndroidGateway',
+  $or: [
+    { messageStatus: 'Queued' },
+    {
+      messageStatus: 'Claimed',
+      dispatchClaimedAt: { $lt: claimExpiry },
+      $or: [
+        { claimAttempts: { $lt: MAX_CLAIM_ATTEMPTS } },
+        { claimAttempts: { $exists: false } }
+      ]
+    }
+  ]
+});
+
+/**
  * Retrieve pending SMS tasks awaiting dispatch
  * Atomically locks and claims tasks to prevent duplicate dispatch
  * GET /api/gateway/pending
@@ -36,20 +67,7 @@ const getPendingTasks = async (req, res) => {
     // Atomically claim queued tasks or expired Claimed tasks within retry limit
     for (let i = 0; i < MAX_BATCH_TASKS; i++) {
       const task = await SMSLog.findOneAndUpdate(
-        {
-          provider: 'AndroidGateway',
-          $or: [
-            { messageStatus: 'Queued' },
-            {
-              messageStatus: 'Claimed',
-              dispatchClaimedAt: { $lt: claimExpiry },
-              $or: [
-                { claimAttempts: { $lt: MAX_CLAIM_ATTEMPTS } },
-                { claimAttempts: { $exists: false } }
-              ]
-            }
-          ]
-        },
+        buildClaimableFilter(claimExpiry),
         {
           $set: {
             messageStatus: 'Claimed',
@@ -165,8 +183,37 @@ const updateStatus = async (req, res) => {
   }
 };
 
+/**
+ * Read-only AndroidGateway queue status counts.
+ * Uses countDocuments only; never claims, updates, saves, or dispatches records.
+ * GET /api/gateway/queue-status
+ */
+const getQueueStatus = async (req, res) => {
+  try {
+    const claimExpiry = new Date(Date.now() - CLAIM_TIMEOUT_MS);
+
+    const [queued, claimable, reclaimableClaimed, failed] = await Promise.all([
+      SMSLog.countDocuments({ provider: 'AndroidGateway', messageStatus: 'Queued' }),
+      SMSLog.countDocuments(buildClaimableFilter(claimExpiry)),
+      SMSLog.countDocuments(buildReclaimableClaimedFilter(claimExpiry)),
+      SMSLog.countDocuments({ provider: 'AndroidGateway', messageStatus: 'Failed' })
+    ]);
+
+    return sendSuccess(res, 'Gateway queue status retrieved.', {
+      queued,
+      claimable,
+      reclaimableClaimed,
+      failed
+    });
+  } catch (error) {
+    console.error(`[Gateway Queue Status Error] ${error.message}`);
+    return sendError(res, 'Failed to fetch gateway queue status.', null, 500);
+  }
+};
+
 module.exports = {
   getPendingTasks,
-  updateStatus
+  updateStatus,
+  getQueueStatus
 };
 
